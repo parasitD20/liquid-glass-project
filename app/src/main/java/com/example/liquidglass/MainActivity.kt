@@ -20,6 +20,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,7 +37,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.offset
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.offset
 import androidx.core.view.WindowCompat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -104,7 +105,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 }
 
-private data class AppEntry(val label: String, val packageName: String, val icon: Bitmap)
+private data class AppEntry(
+    val label: String,
+    val packageName: String,
+    val icon: Bitmap,
+    val glassGlyph: Boolean = false
+)
 
 @Composable
 private fun Launcher(tiltX: Float, tiltY: Float) {
@@ -335,6 +341,9 @@ private fun GlassIcon(
                 .background(Color.White.copy(alpha = 0.08f * glassAmount)),
             contentAlignment = Alignment.Center
         ) {
+            if (glassAmount > 0.01f && app.glassGlyph) {
+                LiquidGlassOverlay(tiltX, tiltY, glassAmount)
+            }
             Image(
                 bitmap = app.icon.asImageBitmap(),
                 contentDescription = app.label,
@@ -344,7 +353,7 @@ private fun GlassIcon(
                     .clip(RoundedCornerShape(16.dp)),
                 contentScale = ContentScale.Fit
             )
-            if (glassAmount > 0.01f) {
+            if (glassAmount > 0.01f && !app.glassGlyph) {
                 LiquidGlassOverlay(tiltX, tiltY, glassAmount)
             }
         }
@@ -361,7 +370,7 @@ private fun GlassIcon(
 
 @Composable
 private fun LiquidGlassOverlay(tiltX: Float, tiltY: Float, strength: Float) {
-    Canvas(Modifier.fillMaxSize()) {
+    ComposeCanvas(Modifier.fillMaxSize()) {
         val radius = CornerRadius(19.dp.toPx(), 19.dp.toPx())
         val xShift = tiltX * size.width * 0.22f
         val yShift = tiltY * size.height * 0.22f
@@ -459,16 +468,69 @@ private fun findApps(context: Context): List<AppEntry> {
     return results.mapNotNull { result ->
         val packageName = result.activityInfo?.packageName ?: return@mapNotNull null
         try {
+            val isFamilyLink = packageName.contains("familylink", ignoreCase = true)
+            val isHomeDepot = packageName.contains("homedepot", ignoreCase = true) ||
+                packageName.contains("home_depot", ignoreCase = true)
+            val originalIcon = drawableToBitmap(result.loadIcon(packageManager), 192)
             AppEntry(
                 label = result.loadLabel(packageManager).toString(),
                 packageName = packageName,
-                icon = drawableToBitmap(result.loadIcon(packageManager), 192)
+                icon = when {
+                    isFamilyLink -> extractBlueMark(originalIcon)
+                    isHomeDepot -> extractGrayMark(originalIcon)
+                    else -> originalIcon
+                },
+                glassGlyph = isFamilyLink || isHomeDepot
             )
         } catch (_: Exception) {
             null
         }
     }.distinctBy { it.packageName }
         .sortedBy { it.label.lowercase(Locale.getDefault()) }
+}
+
+/** Turns the Family Link white tile into a blue mark floating over the glass. */
+private fun extractBlueMark(source: Bitmap): Bitmap {
+    val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(source.width * source.height)
+    source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+    for (i in pixels.indices) {
+        val color = pixels[i]
+        val r = android.graphics.Color.red(color)
+        val g = android.graphics.Color.green(color)
+        val b = android.graphics.Color.blue(color)
+        val sourceAlpha = android.graphics.Color.alpha(color)
+        // White and near-white are the old icon plate; keep the blue artwork only.
+        val blueStrength = (b - (r + g) / 2).coerceAtLeast(0)
+        val alpha = (blueStrength * 1.7f).toInt().coerceIn(0, 255) * sourceAlpha / 255
+        pixels[i] = android.graphics.Color.argb(alpha, 55, 115, 235)
+    }
+    output.setPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+    return output
+}
+
+/** Removes Home Depot's orange tile and recolors its white wordmark in cool gray. */
+private fun extractGrayMark(source: Bitmap): Bitmap {
+    val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(source.width * source.height)
+    source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+    for (i in pixels.indices) {
+        val color = pixels[i]
+        val r = android.graphics.Color.red(color)
+        val g = android.graphics.Color.green(color)
+        val b = android.graphics.Color.blue(color)
+        val sourceAlpha = android.graphics.Color.alpha(color)
+        // Orange background is close to (255, 96, 0); its antialiased edge fades away too.
+        val orangeDistance = maxOf(
+            kotlin.math.abs(r - 249),
+            kotlin.math.abs(g - 96),
+            kotlin.math.abs(b - 0)
+        )
+        val alpha = ((orangeDistance - 18) * 1.7f).toInt().coerceIn(0, 255) * sourceAlpha / 255
+        pixels[i] = android.graphics.Color.argb(alpha, 205, 209, 216)
+    }
+    output.setPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+    return output
 }
 
 private fun launch(context: Context, packageName: String) {
