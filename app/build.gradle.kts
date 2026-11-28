@@ -7,7 +7,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.parasitd20.liquidglasslauncher"
+        applicationId = "com.example.liquidglass"
         minSdk = 29
         targetSdk = 34
         versionCode = 4
